@@ -52,6 +52,9 @@ export default async function HomePage() {
         <Link className="btn" href="/graph">
           Open Graph
         </Link>
+        <Link className="btn" href="/monitor">
+          Swarm Monitor
+        </Link>
       </div>
 
       <div style={{ marginTop: 24 }}>

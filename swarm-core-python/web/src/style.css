@@ -1,0 +1,49 @@
+:root {
+  --bg: #0a0a0a;
+  --panel: #111113;
+  --border: #1f1f23;
+  --muted: #8b8b94;
+  --accent: #38bdf8;
+  --green: #34d399;
+  --red: #ef4444;
+  --yellow: #facc15;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: #e4e4e7;
+  font: 13px/1.5 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+button {
+  font: inherit;
+  color: #e4e4e7;
+  background: #1a1a1f;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button.primary { background: #0b3a4a; border-color: var(--accent); color: var(--accent); }
+input, textarea {
+  font: inherit;
+  color: #e4e4e7;
+  background: #0d0d10;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  width: 100%;
+}
+.muted { color: var(--muted); }
+.badge {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--red); color: #fff; font-size: 11px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.row {
+  display: flex; align-items: center; gap: 8px;
+}
+.scroll { overflow: auto; }
+.scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll::-webkit-scrollbar-thumb { background: #2a2a30; border-radius: 4px; }

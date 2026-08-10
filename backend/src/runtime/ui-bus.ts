@@ -74,6 +74,12 @@ export type UIEvent =
   | {
       id: number;
       at: number;
+      event: "ui.agent.deleted";
+      data: { workspaceId: string; rootAgentId: string; agentIds: string[] };
+    }
+  | {
+      id: number;
+      at: number;
       event: "ui.db.write";
       data: {
         workspaceId: string;

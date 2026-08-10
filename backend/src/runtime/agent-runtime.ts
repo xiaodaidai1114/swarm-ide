@@ -313,6 +313,7 @@ class AgentRunner {
   private started = false;
   private running = false;
   private interruptRequested = false;
+  private stopped = false;
 
   constructor(
     private readonly agentId: UUID,
@@ -347,6 +348,7 @@ class AgentRunner {
   }
 
   wakeup(reason: "manual" | "group_message" | "direct_message" | "context_stream" = "manual") {
+    if (this.stopped) return;
     this.wake.resolve();
     this.wake = createDeferred<void>();
     this.bus.emit(this.agentId, {
@@ -356,6 +358,18 @@ class AgentRunner {
   }
 
   requestInterrupt() {
+    if (this.stopped) return;
+    this.interruptRequested = true;
+    this.wake.resolve();
+    this.wake = createDeferred<void>();
+  }
+
+  // Stop the runner: the current loop() iteration unblocks, observes `stopped`,
+  // and exits. The agent's record is typically already gone, so this must not
+  // emit wakeup events.
+  dispose() {
+    if (this.stopped) return;
+    this.stopped = true;
     this.interruptRequested = true;
     this.wake.resolve();
     this.wake = createDeferred<void>();
@@ -368,9 +382,9 @@ class AgentRunner {
   }
 
   private async loop() {
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
+    while (!this.stopped) {
       await this.wake.promise;
+      if (this.stopped) break;
       if (this.running) continue;
       this.running = true;
       try {
@@ -1388,6 +1402,13 @@ export class AgentRuntime {
     this.runners.set(agentId, runner);
     runner.start();
     return runner;
+  }
+
+  removeRunner(agentId: UUID) {
+    const runner = this.runners.get(agentId);
+    if (!runner) return;
+    runner.dispose();
+    this.runners.delete(agentId);
   }
 
   async wakeAgentsForGroup(groupId: UUID, senderId: UUID) {

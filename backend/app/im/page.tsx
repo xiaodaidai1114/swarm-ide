@@ -4,13 +4,15 @@ import { useSearchParams } from "next/navigation";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from "react";
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Briefcase, ChevronDown, ChevronLeft, ChevronRight, Code2, Network, User } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { createCodePlugin } from "@streamdown/code";
 import { mermaid } from "@streamdown/mermaid";
 import { IMShell } from "./IMShell";
 import { IMMessageList } from "./IMMessageList";
 import { IMHistoryList } from "./IMHistoryList";
+import { WorldViewPanel } from "./WorldViewPanel";
+import { AgentGraphViz } from "./AgentGraphViz";
 
 // Create code plugin with dark theme
 const code = createCodePlugin({
@@ -82,13 +84,6 @@ type VizBeam = {
   createdAt: number;
 };
 
-type VizDebugEntry = {
-  id: string;
-  at: number;
-  type: "message_event" | "beam_created" | "beam_skipped";
-  data: Record<string, unknown>;
-};
-
 type RightPanelId = "history" | "content" | "reasoning" | "tools";
 type RightPanelState = {
   id: RightPanelId;
@@ -106,6 +101,78 @@ function MarkdownContent({ content, className = "" }: { content: string; classNa
   return (
     <div className={className}>
       <Streamdown plugins={streamdownPlugins}>{content}</Streamdown>
+    </div>
+  );
+}
+// World creation form — shown in the World tab when no world is active
+function WorldCreator({ workspaceId, onCreated }: { workspaceId: string; onCreated: (worldId: string) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+
+  const handleCreate = async () => {
+    if (!prompt.trim()) return;
+    setCreating(true);
+    setError(null);
+    setStatus("Designing world from your description...");
+    try {
+      // Step 1: Create world
+      const createRes = await api<{
+        ok: boolean; worldId: string; agentMap: Record<string, string>;
+        characterCount: number; error?: string;
+      }>(`/api/world/create`, {
+        method: "POST",
+        body: JSON.stringify({ workspaceId, prompt: prompt.trim() }),
+      });
+      if (!createRes.ok) { setError(createRes.error || "Creation failed"); setCreating(false); return; }
+
+      setStatus("World created. Activating simulation...");
+      const worldId = createRes.worldId;
+
+      // Step 2: Activate
+      const activateRes = await api<{ ok: boolean; error?: string }>(`/api/world/activate`, {
+        method: "POST",
+        body: JSON.stringify({ worldId }),
+      });
+      if (!activateRes.ok) { setError(activateRes.error || "Activation failed"); setCreating(false); return; }
+
+      setStatus("Done!");
+      onCreated(worldId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div style={{ border: "1px solid var(--border)", background: "var(--panel)", padding: 16, maxWidth: 460, width: "100%" }}>
+      <div style={{ fontWeight: 700, marginBottom: 10, fontSize: 13, color: "var(--ink)" }}>Create a World</div>
+      <textarea
+        className="input textarea"
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        placeholder="Describe your world in one sentence... e.g. a cyberpunk ramen shop in Tokyo, a medieval fantasy tavern, a space station trading hub..."
+        style={{ height: 72, marginBottom: 10, fontSize: 12 }}
+        disabled={creating}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleCreate(); } }}
+      />
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <button
+          className="btn btn-primary"
+          style={{ fontSize: 12 }}
+          onClick={() => void handleCreate()}
+          disabled={creating || !prompt.trim()}
+        >
+          {creating ? "Creating..." : "Create World"}
+        </button>
+        {status && !error && (
+          <span style={{ fontSize: 11, color: "var(--green-deep)" }}>{status}</span>
+        )}
+        {error && (
+          <span style={{ fontSize: 11, color: "var(--red)" }}>{error}</span>
+        )}
+      </div>
     </div>
   );
 }
@@ -209,15 +276,9 @@ function IMPageInner() {
   const [toolStream, setToolStream] = useState("");
   const [llmHistory, setLlmHistory] = useState("");
   const [agentError, setAgentError] = useState<string | null>(null);
+  const [agentStatusById, setAgentStatusById] = useState<Record<string, AgentStatus>>({});
   const [vizEvents, setVizEvents] = useState<VizEvent[]>([]);
   const [vizBeams, setVizBeams] = useState<VizBeam[]>([]);
-  const [vizSize, setVizSize] = useState({ width: 640, height: 260 });
-  const [vizScale, setVizScale] = useState(0.9);
-  const [vizOffset, setVizOffset] = useState({ x: 0, y: 0 });
-  const [vizIsPanning, setVizIsPanning] = useState(false);
-  const [agentStatusById, setAgentStatusById] = useState<Record<string, AgentStatus>>({});
-  const [vizDebug, setVizDebug] = useState<VizDebugEntry[]>([]);
-  const [vizEventsCollapsed, setVizEventsCollapsed] = useState(false);
   const [rightPanels, setRightPanels] = useState<RightPanelState[]>([
     { id: "history", title: "LLM history", size: 320, collapsed: false },
     { id: "content", title: "Realtime content", size: 220, collapsed: false },
@@ -226,8 +287,13 @@ function IMPageInner() {
   ]);
   const [midSplitRatio, setMidSplitRatio] = useState(0.55);
   const [midStackHeight, setMidStackHeight] = useState(0);
-  const [nodeOffsets, setNodeOffsets] = useState<Record<string, { x: number; y: number }>>({});
+  const [midTab, setMidTab] = useState<"graph" | "world">("graph");
+  const [worldViewActive, setWorldViewActive] = useState(false);
+  const [worldId, setWorldId] = useState<string | null>(null);
+  const [observerGroups, setObserverGroups] = useState<Group[]>([]);
   const [collapsedAgents, setCollapsedAgents] = useState<Record<string, boolean>>({});
+  const [workspaceList, setWorkspaceList] = useState<Array<{ id: string; name: string; createdAt: string }>>([]);
+  const [showWorkspaceList, setShowWorkspaceList] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const esRef = useRef<EventSource | null>(null);
@@ -239,18 +305,14 @@ function IMPageInner() {
   const toolResultBuffersRef = useRef<Map<string, string>>(new Map());
   const uiEsRef = useRef<EventSource | null>(null);
   const llmHistoryReqIdRef = useRef(0);
-  const vizRef = useRef<HTMLDivElement | null>(null);
   const midStackRef = useRef<HTMLDivElement | null>(null);
   const midChatHeightRef = useRef(0);
-  const nodeOffsetsRef = useRef<Record<string, { x: number; y: number }>>({});
   const groupsRef = useRef<Group[]>([]);
   const beamTimeoutsRef = useRef<number[]>([]);
   const refreshQueueRef = useRef<{
     timer: number | null;
-    pending: { groups: boolean; agents: boolean; messages: boolean; llmHistory: boolean };
-  }>({ timer: null, pending: { groups: false, agents: false, messages: false, llmHistory: false } });
-  const vizPanStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
-
+    pending: { groups: boolean; agents: boolean; messages: boolean; llmHistory: boolean; observerGroups: boolean };
+  }>({ timer: null, pending: { groups: false, agents: false, messages: false, llmHistory: false, observerGroups: false } });
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === activeGroupId) ?? null,
@@ -262,159 +324,6 @@ function IMPageInner() {
     for (const a of agents) map.set(a.id, a.role);
     return map;
   }, [agents]);
-
-  const vizLayout = useMemo(() => {
-    const width = Math.max(1, vizSize.width);
-    const height = Math.max(1, vizSize.height);
-    const paddingX = 70;
-    const paddingY = 60;
-    const byId = new Map(agents.map((a) => [a.id, a]));
-    const parentById = new Map<string, string | null>();
-    const childrenById = new Map<string, AgentMeta[]>();
-    const roots: AgentMeta[] = [];
-
-    for (const agent of agents) {
-      const parentId = agent.parentId;
-      if (parentId && parentId !== agent.id && byId.has(parentId)) {
-        const list = childrenById.get(parentId) ?? [];
-        list.push(agent);
-        childrenById.set(parentId, list);
-        parentById.set(agent.id, parentId);
-      } else {
-        roots.push(agent);
-        parentById.set(agent.id, null);
-      }
-    }
-
-    const byCreatedAt = (a: AgentMeta, b: AgentMeta) =>
-      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-
-    for (const list of childrenById.values()) list.sort(byCreatedAt);
-    roots.sort(byCreatedAt);
-
-    if (session) {
-      const humanIndex = roots.findIndex((a) => a.id === session.humanAgentId);
-      if (humanIndex > -1) {
-        const [human] = roots.splice(humanIndex, 1);
-        roots.unshift(human);
-      }
-    }
-
-    const nodeMeta = new Map<string, { xIndex: number; depth: number }>();
-    let leafIndex = 0;
-    let maxDepth = 0;
-    const visiting = new Set<string>();
-    const visited = new Set<string>();
-
-    const walk = (agent: AgentMeta, depth: number): { min: number; max: number } => {
-      if (visited.has(agent.id)) {
-        const meta = nodeMeta.get(agent.id);
-        if (meta) return { min: meta.xIndex, max: meta.xIndex };
-      }
-      if (visiting.has(agent.id)) {
-        const xIndex = leafIndex++;
-        nodeMeta.set(agent.id, { xIndex, depth });
-        return { min: xIndex, max: xIndex };
-      }
-
-      visiting.add(agent.id);
-      maxDepth = Math.max(maxDepth, depth);
-      const children = (childrenById.get(agent.id) ?? []).filter((child) => child.id !== agent.id);
-      let range: { min: number; max: number };
-      if (children.length === 0) {
-        const xIndex = leafIndex++;
-        nodeMeta.set(agent.id, { xIndex, depth });
-        range = { min: xIndex, max: xIndex };
-      } else {
-        const ranges = children.map((child) => walk(child, depth + 1));
-        const min = ranges[0]?.min ?? leafIndex;
-        const max = ranges[ranges.length - 1]?.max ?? min;
-        const xIndex = (min + max) / 2;
-        nodeMeta.set(agent.id, { xIndex, depth });
-        range = { min, max };
-      }
-      visiting.delete(agent.id);
-      visited.add(agent.id);
-      return range;
-    };
-
-    roots.forEach((root) => {
-      walk(root, 0);
-    });
-
-    for (const agent of agents) {
-      if (!nodeMeta.has(agent.id)) {
-        walk(agent, 0);
-      }
-    }
-
-    const leafCount = Math.max(1, leafIndex);
-    const depthCount = Math.max(1, maxDepth + 1);
-    const baseSpan = Math.max(1, width - paddingX * 2);
-    const maxSpan =
-      leafCount <= 2 ? Math.min(baseSpan, 360) : leafCount <= 4 ? Math.min(baseSpan, 520) : baseSpan;
-    const xSpan = Math.max(1, maxSpan);
-    const xStart = (width - xSpan) / 2;
-    const ySpan = Math.max(1, height - paddingY * 2);
-    const xStep = leafCount === 1 ? 0 : xSpan / (leafCount - 1);
-    const yStep = depthCount === 1 ? 0 : ySpan / (depthCount - 1);
-
-    const basePositions = new Map<string, { x: number; y: number }>();
-    for (const agent of agents) {
-      const meta = nodeMeta.get(agent.id);
-      if (!meta) continue;
-      basePositions.set(agent.id, {
-        x: xStart + meta.xIndex * xStep,
-        y: paddingY + meta.depth * yStep,
-      });
-    }
-
-    const offsetCache = new Map<string, { x: number; y: number }>();
-    const positions = new Map<string, { x: number; y: number }>();
-    const getAccumulatedOffset = (id: string) => {
-      if (offsetCache.has(id)) return offsetCache.get(id)!;
-      let x = 0;
-      let y = 0;
-      const seen = new Set<string>();
-      let current: string | null | undefined = id;
-      while (current) {
-        if (seen.has(current)) break;
-        seen.add(current);
-        const offset = nodeOffsets[current];
-        if (offset) {
-          x += offset.x;
-          y += offset.y;
-        }
-        current = parentById.get(current) ?? null;
-      }
-      const total = { x, y };
-      offsetCache.set(id, total);
-      return total;
-    };
-
-    for (const agent of agents) {
-      const base = basePositions.get(agent.id);
-      if (!base) continue;
-      const offset = getAccumulatedOffset(agent.id);
-      positions.set(agent.id, { x: base.x + offset.x, y: base.y + offset.y });
-    }
-
-    const ordered = [...agents].sort((a, b) => {
-      const da = nodeMeta.get(a.id)?.depth ?? 0;
-      const db = nodeMeta.get(b.id)?.depth ?? 0;
-      if (da !== db) return da - db;
-      return byCreatedAt(a, b);
-    });
-
-    const edges: Array<{ fromId: UUID; toId: UUID }> = [];
-    for (const [parentId, children] of childrenById.entries()) {
-      for (const child of children) {
-        edges.push({ fromId: parentId, toId: child.id });
-      }
-    }
-
-    return { positions, ordered, edges, parentById };
-  }, [agents, session, vizSize.height, vizSize.width, nodeOffsets]);
 
   const getGroupLabel = useCallback(
     (g: Group | null | undefined) => {
@@ -438,8 +347,8 @@ function IMPageInner() {
     const map = new Map<string, Group>();
     if (!session) return map;
     for (const g of groups) {
-      if (!g.memberIds.includes(session.humanAgentId)) continue;
-      const others = g.memberIds.filter((id) => id !== session.humanAgentId);
+      if (!g.memberIds.includes(session?.humanAgentId)) continue;
+      const others = g.memberIds.filter((id) => id !== session?.humanAgentId);
       if (others.length === 1) {
         map.set(others[0], g);
       }
@@ -519,10 +428,10 @@ function IMPageInner() {
 
   const streamAgentId = useMemo(() => {
     if (!session) return null;
-    if (!activeGroupId) return session.assistantAgentId;
+    if (!activeGroupId) return session?.assistantAgentId;
     const group = groups.find((g) => g.id === activeGroupId);
-    if (!group) return session.assistantAgentId;
-    return group.memberIds.find((id) => id !== session.humanAgentId) ?? session.assistantAgentId;
+    if (!group) return session?.assistantAgentId;
+    return group.memberIds.find((id) => id !== session?.humanAgentId) ?? session?.assistantAgentId;
   }, [activeGroupId, groups, session]);
 
   const refreshAgents = useCallback(async (s: WorkspaceDefaults) => {
@@ -673,6 +582,34 @@ function IMPageInner() {
     if (!opts?.silent) setStatus("idle");
   }, []);
 
+  const refreshObserverGroups = useCallback(async (s: WorkspaceDefaults, opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setStatus("groups");
+    const q = new URLSearchParams({ workspaceId: s.workspaceId });
+    const { groups: all } = await api<{ groups: Group[] }>(`/api/groups?${q.toString()}`);
+    setObserverGroups(all.filter((g) => !g.memberIds.includes(s.humanAgentId)));
+    if (!opts?.silent) setStatus("idle");
+  }, []);
+
+  const refreshWorkspaces = useCallback(async () => {
+    try {
+      const res = await api<{ workspaces: Array<{ id: string; name: string; createdAt: string }> }>(`/api/workspaces`);
+      setWorkspaceList(res.workspaces);
+    } catch { /* ignore */ }
+  }, []);
+
+  const switchWorkspace = useCallback(async (workspaceId: string) => {
+    setShowWorkspaceList(false);
+    setError(null);
+    setAgentError(null);
+    const defaults = await api<WorkspaceDefaults>(`/api/workspaces/${workspaceId}/defaults`);
+    saveSession(defaults);
+    setSession(defaults);
+    setActiveGroupId(defaults.defaultGroupId);
+    void refreshAgents(defaults);
+    void refreshGroups(defaults);
+    void refreshObserverGroups(defaults);
+  }, [refreshAgents, refreshGroups, refreshObserverGroups]);
+
   const refreshMessages = useCallback(
     async (
       s: WorkspaceDefaults,
@@ -716,29 +653,15 @@ function IMPageInner() {
     beamTimeoutsRef.current.push(timeoutId);
   }, []);
 
-  const logVizDebug = useCallback((entry: Omit<VizDebugEntry, "id" | "at">) => {
-    const record: VizDebugEntry = {
-      ...entry,
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      at: Date.now(),
-    };
-    setVizDebug((prev) => [...prev, record].slice(-200));
-    if (typeof window !== "undefined") {
-      (window as any).__imVizDebug = (window as any).__imVizDebug ?? [];
-      (window as any).__imVizDebug.push(record);
-      // eslint-disable-next-line no-console
-      console.debug("[im-viz]", record);
-    }
-  }, []);
-
   const scheduleWorkspaceRefresh = useCallback(
-    (opts?: { groups?: boolean; agents?: boolean; messages?: boolean; llmHistory?: boolean }) => {
+    (opts?: { groups?: boolean; agents?: boolean; messages?: boolean; llmHistory?: boolean; observerGroups?: boolean }) => {
       if (!session) return;
       const pending = refreshQueueRef.current.pending;
       pending.groups = opts?.groups ?? true;
       pending.agents = opts?.agents ?? true;
       pending.messages = opts?.messages ?? true;
       pending.llmHistory = opts?.llmHistory ?? true;
+      pending.observerGroups = opts?.observerGroups ?? true;
 
       if (refreshQueueRef.current.timer !== null) return;
       refreshQueueRef.current.timer = window.setTimeout(() => {
@@ -748,10 +671,12 @@ function IMPageInner() {
           agents: false,
           messages: false,
           llmHistory: false,
+          observerGroups: false,
         };
         refreshQueueRef.current.timer = null;
 
         if (next.groups) void refreshGroups(session, { silent: true });
+        if (next.observerGroups) void refreshObserverGroups(session, { silent: true });
         if (next.agents) void refreshAgents(session);
         if (next.llmHistory && streamAgentIdValueRef.current) {
           void refreshLlmHistory(streamAgentIdValueRef.current);
@@ -765,7 +690,7 @@ function IMPageInner() {
         }
       }, 200);
     },
-    [refreshAgents, refreshGroups, refreshLlmHistory, refreshMessages, session]
+    [refreshAgents, refreshGroups, refreshLlmHistory, refreshMessages, refreshObserverGroups, session]
   );
 
   const connectAgentStream = useCallback(
@@ -870,8 +795,8 @@ function IMPageInner() {
       const created = await api<{ agentId: string; groupId: string }>(`/api/agents`, {
         method: "POST",
         body: JSON.stringify({
-          workspaceId: session.workspaceId,
-          creatorId: session.humanAgentId,
+          workspaceId: session?.workspaceId,
+          creatorId: session?.humanAgentId,
           role,
         }),
       });
@@ -899,7 +824,7 @@ function IMPageInner() {
         `/api/agents/interrupt-all`,
         {
           method: "POST",
-          body: JSON.stringify({ workspaceId: session.workspaceId }),
+          body: JSON.stringify({ workspaceId: session?.workspaceId }),
         }
       );
 
@@ -938,8 +863,8 @@ function IMPageInner() {
         const created = await api<{ agentId: string; groupId: string }>(`/api/agents`, {
           method: "POST",
           body: JSON.stringify({
-            workspaceId: session.workspaceId,
-            creatorId: session.humanAgentId,
+            workspaceId: session?.workspaceId,
+            creatorId: session?.humanAgentId,
             role,
           }),
         });
@@ -962,7 +887,7 @@ function IMPageInner() {
 
     const optimistic: Message = {
       id: `optimistic-${Date.now()}`,
-      senderId: session.humanAgentId,
+      senderId: session?.humanAgentId,
       content: text,
       contentType: "text",
       sendTime: new Date().toISOString(),
@@ -974,7 +899,7 @@ function IMPageInner() {
     try {
       await api(`/api/groups/${activeGroupId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ senderId: session.humanAgentId, content: text, contentType: "text" }),
+        body: JSON.stringify({ senderId: session?.humanAgentId, content: text, contentType: "text" }),
       });
     } finally {
       // keep going
@@ -1015,23 +940,7 @@ function IMPageInner() {
     agentRoleByIdRef.current = agentRoleById;
   }, [agentRoleById]);
 
-  useEffect(() => {
-    nodeOffsetsRef.current = nodeOffsets;
-  }, [nodeOffsets]);
 
-  useEffect(() => {
-    const el = vizRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const rect = entry.contentRect;
-        if (!rect.width || !rect.height) continue;
-        setVizSize({ width: rect.width, height: rect.height });
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     const el = midStackRef.current;
@@ -1048,28 +957,19 @@ function IMPageInner() {
   }, []);
 
   useEffect(() => {
-    const el = vizRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const delta = e.deltaY > 0 ? -0.05 : 0.05;
-      setVizScale((s) => Math.min(Math.max(s + delta, 0.5), 2));
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+    void refreshGroups(session).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    void refreshObserverGroups(session).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    void refreshAgents(session).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [refreshGroups, refreshObserverGroups, session]);
 
   useEffect(() => {
-    if (!session) return;
-    void refreshGroups(session).catch((e) => setError(e instanceof Error ? e.message : String(e)));
-    void refreshAgents(session).catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [refreshGroups, session]);
+    void refreshWorkspaces();
+  }, [refreshWorkspaces]);
 
   useEffect(() => {
     if (!session) return;
     uiEsRef.current?.close();
-    const es = new EventSource(`/api/ui-stream?workspaceId=${encodeURIComponent(session.workspaceId)}`);
+    const es = new EventSource(`/api/ui-stream?workspaceId=${encodeURIComponent(session?.workspaceId)}`);
     uiEsRef.current = es;
 
     es.onmessage = (evt) => {
@@ -1086,7 +986,7 @@ function IMPageInner() {
           const parentId = payload.data?.agent?.parentId as UUID | null | undefined;
           pushVizEvent(payload, `创建 ${role}`, "agent");
           if (agentId) {
-            const fromId = parentId || session.humanAgentId;
+            const fromId = parentId || session?.humanAgentId;
             pushBeam({ fromId, toId: agentId, kind: "create", label: role });
           }
           if (agentId) {
@@ -1099,16 +999,6 @@ function IMPageInner() {
             ? agentRoleByIdRef.current.get(senderId) ?? senderId.slice(0, 6)
             : "unknown";
           pushVizEvent(payload, `消息: ${senderRole}`, "message");
-          logVizDebug({
-            type: "message_event",
-            data: {
-              messageId: payload.data?.message?.id,
-              groupId,
-              senderId,
-              senderRole,
-              hasGroup: !!groupsRef.current.find((g) => g.id === groupId),
-            },
-          });
           if (senderId && groupId) {
             const payloadMembers = Array.isArray(payload.data?.memberIds) ? payload.data.memberIds : null;
             const groupMembers =
@@ -1117,17 +1007,9 @@ function IMPageInner() {
               [];
             const targetIds = groupMembers.filter((id: UUID) => id !== senderId);
             if (targetIds.length === 0) {
-              logVizDebug({
-                type: "beam_skipped",
-                data: { reason: "no_targets", groupId, senderId },
-              });
             } else {
               targetIds.forEach((targetId) => {
                 pushBeam({ fromId: senderId, toId: targetId, kind: "message" });
-                logVizDebug({
-                  type: "beam_created",
-                  data: { groupId, senderId, targetId },
-                });
               });
             }
           }
@@ -1193,7 +1075,6 @@ function IMPageInner() {
 
     return () => es.close();
   }, [
-    logVizDebug,
     pushBeam,
     pushVizEvent,
     scheduleWorkspaceRefresh,
@@ -1225,23 +1106,24 @@ function IMPageInner() {
     };
   }, []);
 
-  const roleColor = (role?: string) => {
-    if (!role) return "#e4e4e7";
-    if (role === "human") return "#f8fafc";
-    if (role === "assistant") return "#38bdf8";
-    if (role === "productmanager") return "#fb7185";
-    if (role === "coder") return "#34d399";
-    return "#fbbf24";
-  };
+  // Auto-detect active world on mount & session change
+  useEffect(() => {
+    if (!session) return;
+    api<{ ok: boolean; worldId: string; gameDay: number; gameTick: number } | null>(
+      `/api/world/state?worldId=detect&workspaceId=${encodeURIComponent(session?.workspaceId)}`
+    ).then((data) => {
+      if (data?.ok && data.worldId) {
+        setWorldId(data.worldId);
+        setWorldViewActive(true);
+        setMidTab("world");
+      }
+    }).catch(() => {
+      // no active world — stay on graph tab
+    });
+  }, [session]);
 
-  const statusColor = (status?: AgentStatus) => {
-    if (status === "BUSY") return "#ef4444";
-    if (status === "WAKING") return "#facc15";
-    return "#22c55e";
-  };
 
   const midChatHeight = useMemo(() => {
-    if (!midStackHeight) return 0;
     const available = Math.max(0, midStackHeight - MID_SPLITTER_SIZE);
     if (available <= 0) return 0;
     const minChat = MID_CHAT_MIN_HEIGHT;
@@ -1382,81 +1264,6 @@ function IMPageInner() {
     [rightPanels]
   );
 
-  const startNodeDrag = useCallback(
-    (id: string, clientX: number, clientY: number) => {
-      const startOffset = nodeOffsetsRef.current[id] ?? { x: 0, y: 0 };
-      const startX = clientX;
-      const startY = clientY;
-
-      const onMove = (e: PointerEvent | MouseEvent) => {
-        const dx = (e.clientX - startX) / (vizScale || 1);
-        const dy = (e.clientY - startY) / (vizScale || 1);
-        setNodeOffsets((prev) => ({
-          ...prev,
-          [id]: { x: startOffset.x + dx, y: startOffset.y + dy },
-        }));
-      };
-
-      const onTouchMove = (e: TouchEvent) => {
-        const touch = e.touches[0];
-        if (!touch) return;
-        const dx = (touch.clientX - startX) / (vizScale || 1);
-        const dy = (touch.clientY - startY) / (vizScale || 1);
-        setNodeOffsets((prev) => ({
-          ...prev,
-          [id]: { x: startOffset.x + dx, y: startOffset.y + dy },
-        }));
-      };
-
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        window.removeEventListener("touchmove", onTouchMove);
-        window.removeEventListener("touchend", onUp);
-        document.body.style.cursor = "";
-      };
-
-      document.body.style.cursor = "grabbing";
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-      window.addEventListener("touchmove", onTouchMove, { passive: false });
-      window.addEventListener("touchend", onUp);
-    },
-    [vizScale]
-  );
-
-  const handleNodePointerDown = useCallback(
-    (id: string, event: ReactPointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      startNodeDrag(id, event.clientX, event.clientY);
-    },
-    [startNodeDrag]
-  );
-
-  const handleNodeMouseDown = useCallback(
-    (id: string, event: ReactMouseEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-      startNodeDrag(id, event.clientX, event.clientY);
-    },
-    [startNodeDrag]
-  );
-
-  const handleNodeTouchStart = useCallback(
-    (id: string, event: ReactTouchEvent<HTMLDivElement>) => {
-      event.stopPropagation();
-      const touch = event.touches[0];
-      if (!touch) return;
-      startNodeDrag(id, touch.clientX, touch.clientY);
-    },
-    [startNodeDrag]
-  );
-
   const summarizeHistoryEntry = useCallback((entry: any, index: number, opts?: { omitRole?: boolean }) => {
     const role = typeof entry?.role === "string" ? entry.role : "unknown";
     const toolCalls = Array.isArray(entry?.tool_calls) ? entry.tool_calls.length : 0;
@@ -1528,11 +1335,19 @@ function IMPageInner() {
     const prefixWidth = depth > 0 ? depth * guideWidth + guideWidth : 0;
     const previewIndent = tree ? prefixWidth + caretWidth + caretGap : 0;
     return (
-      <button
+      <div
         key={g.id}
+        role="button"
+        tabIndex={0}
         className={cx("row", g.id === activeGroupId && "active")}
         onClick={() => {
           setActiveGroupId(g.id);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setActiveGroupId(g.id);
+          }
         }}
         style={{ paddingLeft: 16 }}
       >
@@ -1595,7 +1410,7 @@ function IMPageInner() {
                 <span className="muted" style={{ marginLeft: 4 }}>/ {tokenLimit.toLocaleString()}</span>
               </span>
             </div>
-            <div style={{ height: 3, background: "#27272a", borderRadius: 2, overflow: "hidden" }}>
+            <div style={{ height: 3, background: "var(--border)", borderRadius: 2, overflow: "hidden" }}>
               <div
                 style={{
                   height: "100%",
@@ -1608,7 +1423,7 @@ function IMPageInner() {
             </div>
           </div>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -1623,8 +1438,49 @@ function IMPageInner() {
               {session?.workspaceId ?? "-"}
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }} />
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className="btn"
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={() => { void refreshWorkspaces(); setShowWorkspaceList((v) => !v); }}
+              title="切换 workspace"
+            >
+              切换
+            </button>
+            <button
+              className="btn btn-primary"
+              style={{ padding: "4px 10px", fontSize: 12 }}
+              onClick={() => void createWorkspace()}
+              title="新建 workspace"
+            >
+              + 新建
+            </button>
+          </div>
         </div>
+        {showWorkspaceList ? (
+          <div style={{ padding: 8, borderBottom: "1px solid var(--border)", maxHeight: 220, overflow: "auto" }}>
+            {workspaceList.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12, padding: 4 }}>暂无 workspace</div>
+            ) : (
+              workspaceList.map((w) => (
+                <div
+                  key={w.id}
+                  role="button"
+                  tabIndex={0}
+                  className={cx("row", w.id === session?.workspaceId && "active")}
+                  style={{ padding: 8 }}
+                  onClick={() => void switchWorkspace(w.id)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void switchWorkspace(w.id); } }}
+                >
+                  <div style={{ fontWeight: 600 }}>{w.name}</div>
+                  <div className="muted mono" style={{ fontSize: 11 }}>
+                    {new Date(w.createdAt).toLocaleString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        ) : null}
 
         <div style={{ padding: 12 }}>
           <div className="muted mono" style={{ fontSize: 12, lineHeight: 1.4 }}>
@@ -1635,7 +1491,7 @@ function IMPageInner() {
         </div>
 
         <div className="list">
-          {agentTreeRows.length === 0 && extraGroups.length === 0 ? (
+          {agentTreeRows.length === 0 && extraGroups.length === 0 && observerGroups.length === 0 ? (
             <div style={{ padding: 16 }} className="muted">
               No groups yet.
             </div>
@@ -1654,6 +1510,14 @@ function IMPageInner() {
                   : null
               )}
               {extraGroups.map((g) => renderGroupRow(g))}
+              {observerGroups.length > 0 ? (
+                <>
+                  <div className="muted" style={{ padding: "12px 16px 4px", fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5 }}>
+                    Agent 间对话
+                  </div>
+                  {observerGroups.map((g) => renderGroupRow(g))}
+                </>
+              ) : null}
             </>
           )}
         </div>
@@ -1667,11 +1531,11 @@ function IMPageInner() {
             <button
               className="btn"
               style={{
-                padding: "4px 10px",
+                padding: "6px 12px",
                 fontSize: 12,
-                borderColor: "#7f1d1d",
-                background: stoppingAgents ? "#450a0a" : "#1f0b0b",
-                color: "#fecaca",
+                borderColor: "var(--red)",
+                background: stoppingAgents ? "var(--red-soft)" : "transparent",
+                color: "var(--red)",
               }}
               onClick={() => void onInterruptAllAgents()}
               disabled={!session || stoppingAgents}
@@ -1687,8 +1551,8 @@ function IMPageInner() {
 
         <div className="mid-stack" ref={midStackRef} style={{
           gridTemplateRows: midStackHeight > 0
-            ? `${Math.max(0, Math.round(midChatHeight))}px ${MID_SPLITTER_SIZE}px minmax(${MID_GRAPH_MIN_HEIGHT}px, 1fr)`
-            : `1fr ${MID_SPLITTER_SIZE}px minmax(${MID_GRAPH_MIN_HEIGHT}px, 1fr)`
+            ? `${Math.max(0, Math.round(midChatHeight))}px ${MID_SPLITTER_SIZE}px auto minmax(${MID_GRAPH_MIN_HEIGHT}px, 1fr)`
+            : `1fr ${MID_SPLITTER_SIZE}px auto minmax(${MID_GRAPH_MIN_HEIGHT}px, 1fr)`
         }}>
           <div className="chat">
             <IMMessageList
@@ -1709,369 +1573,59 @@ function IMPageInner() {
             onTouchStart={handleMidTouchStart}
           />
 
-          <div className="viz-shell">
-            <div
-              ref={vizRef}
-              className="viz-canvas"
-              style={{
-                position: "relative",
-                minHeight: 200,
-                borderTop: "1px solid #27272a",
-                background:
-                  "radial-gradient(circle at 20% 20%, rgba(56,189,248,0.12), transparent 40%), radial-gradient(circle at 80% 70%, rgba(34,197,94,0.12), transparent 45%), linear-gradient(transparent 23px, rgba(39,39,42,0.35) 24px), linear-gradient(90deg, transparent 23px, rgba(39,39,42,0.35) 24px), #050505",
-                backgroundSize: "24px 24px, 24px 24px, 24px 24px, 24px 24px, auto",
-                cursor: vizIsPanning ? "grabbing" : "grab",
-                overflow: "hidden",
-              }}
-              onMouseDown={(e) => {
-                if (e.button !== 0) return;
-                setVizIsPanning(true);
-                vizPanStartRef.current = { x: e.clientX, y: e.clientY, ox: vizOffset.x, oy: vizOffset.y };
-              }}
-              onMouseMove={(e) => {
-                if (!vizIsPanning || !vizPanStartRef.current) return;
-                const dx = e.clientX - vizPanStartRef.current.x;
-                const dy = e.clientY - vizPanStartRef.current.y;
-                setVizOffset({ x: vizPanStartRef.current.ox + dx, y: vizPanStartRef.current.oy + dy });
-              }}
-              onMouseUp={() => {
-                setVizIsPanning(false);
-                vizPanStartRef.current = null;
-              }}
-              onMouseLeave={() => {
-                setVizIsPanning(false);
-                vizPanStartRef.current = null;
-              }}
-            >
-              <div
-                style={{
-                  position: "absolute",
-                  left: 12,
-                  top: 12,
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "center",
-                  padding: "6px 10px",
-                  borderRadius: 999,
-                  border: "1px solid #27272a",
-                  background: "rgba(9,9,11,0.7)",
-                  fontSize: 12,
-                  color: "#e4e4e7",
-                }}
-              >
-                <span className="mono">缩放 {Math.round(vizScale * 100)}%</span>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 8px", fontSize: 12 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setVizScale((s) => Math.min(s + 0.1, 2));
-                  }}
-                >
-                  +
-                </button>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 8px", fontSize: 12 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setVizScale((s) => Math.max(s - 0.1, 0.5));
-                  }}
-                >
-                  -
-                </button>
-                <button
-                  className="btn"
-                  style={{ padding: "2px 8px", fontSize: 12 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setVizScale(0.9);
-                    setVizOffset({ x: 0, y: 0 });
-                  }}
-                >
-                  Reset
-                </button>
-                <span className="muted mono">Ctrl/⌘ + 滚轮缩放</span>
-              </div>
-
-              <div
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  transform: `translate(${vizOffset.x}px, ${vizOffset.y}px) scale(${vizScale})`,
-                  transformOrigin: "center center",
-                  transition: vizIsPanning ? "none" : "transform 120ms ease-out",
-                }}
-              >
-                <svg
-                  width={vizSize.width}
-                  height={vizSize.height}
-                  style={{ position: "absolute", inset: 0 }}
-                >
-                  <g>
-                    {vizLayout.edges.map((edge) => {
-                      const from = vizLayout.positions.get(edge.fromId);
-                      const to = vizLayout.positions.get(edge.toId);
-                      if (!from || !to) return null;
-                      const midY = (from.y + to.y) / 2;
-                      const path = `M ${from.x} ${from.y} L ${from.x} ${midY} L ${to.x} ${midY} L ${to.x} ${to.y}`;
-                      return (
-                        <path
-                          key={`${edge.fromId}-${edge.toId}`}
-                          d={path}
-                          stroke="rgba(148,163,184,0.35)"
-                          strokeWidth={1.2}
-                          fill="none"
-                        />
-                      );
-                    })}
-                  </g>
-                  <AnimatePresence>
-                    {vizBeams.map((beam) => {
-                      const from = vizLayout.positions.get(beam.fromId);
-                      const to = vizLayout.positions.get(beam.toId);
-                      if (!from || !to) return null;
-                      const color = beam.kind === "create" ? "#3b82f6" : "#ffffff";
-                      return (
-                        <motion.g
-                          key={beam.id}
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 0.9 }}
-                          exit={{ opacity: 0 }}
-                          transition={{ duration: 0.6 }}
-                        >
-                          <motion.line
-                            x1={from.x}
-                            y1={from.y}
-                            x2={to.x}
-                            y2={to.y}
-                            stroke={color}
-                            strokeWidth={beam.kind === "create" ? 2.5 : 1.6}
-                            strokeDasharray={beam.kind === "create" ? "8 6" : "0"}
-                            initial={{ pathLength: 0, opacity: 0 }}
-                            animate={{ pathLength: 1, opacity: beam.kind === "create" ? 0.5 : 0.35 }}
-                            transition={{ duration: 0.5 }}
-                          />
-                          <motion.circle
-                            r={beam.kind === "create" ? 7 : 4}
-                            fill={color}
-                            initial={{ cx: from.x, cy: from.y }}
-                            animate={{ cx: to.x, cy: to.y }}
-                            transition={{ duration: 0.8, ease: "easeInOut" }}
-                            style={{ filter: `drop-shadow(0 0 ${beam.kind === "create" ? "12px" : "5px"} ${color})` }}
-                          />
-                          {beam.label ? (
-                            <foreignObject
-                              x={(from.x + to.x) / 2 - 80}
-                              y={(from.y + to.y) / 2 - 40}
-                              width={160}
-                              height={40}
-                            >
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  fontWeight: 700,
-                                  color: beam.kind === "create" ? "#bfdbfe" : "#e4e4e7",
-                                  border: `1px solid ${beam.kind === "create" ? "rgba(59,130,246,0.5)" : "rgba(82,82,91,0.5)"}`,
-                                  background:
-                                    beam.kind === "create"
-                                      ? "rgba(30,58,138,0.6)"
-                                      : "rgba(9,9,11,0.7)",
-                                  borderRadius: 999,
-                                  padding: "4px 8px",
-                                  textAlign: "center",
-                                }}
-                              >
-                                {beam.kind === "create" ? `create_agent(${beam.label})` : "send_message"}
-                              </div>
-                            </foreignObject>
-                          ) : null}
-                        </motion.g>
-                      );
-                    })}
-                  </AnimatePresence>
-                </svg>
-
-                {vizLayout.ordered.map((agent) => {
-                  const pos = vizLayout.positions.get(agent.id);
-                  if (!pos) return null;
-                  const status = agentStatusById[agent.id] ?? "IDLE";
-                  const ring = statusColor(status);
-                  const isHuman = agent.role === "human";
-                  const isActive = streamAgentId === agent.id;
-                  const Icon =
-                    agent.role === "productmanager"
-                      ? Briefcase
-                      : agent.role === "coder"
-                        ? Code2
-                        : agent.role === "assistant"
-                          ? Network
-                          : User;
-                  return (
-                    <motion.div
-                      key={agent.id}
-                      initial={{ scale: 0, opacity: 0, x: pos.x, y: pos.y }}
-                      animate={{ scale: 1, opacity: 1, x: pos.x, y: pos.y }}
-                      transition={{ type: "spring", stiffness: 220, damping: 18 }}
-                      className={cx("viz-node", isActive && "active")}
-                      style={{
-                        position: "absolute",
-                        left: 0,
-                        top: 0,
-                        width: 90,
-                        height: 90,
-                        marginLeft: -45,
-                        marginTop: -45,
-                        cursor: "grab",
-                      }}
-                      title={agent.id}
-                      onPointerDown={(e) => handleNodePointerDown(agent.id, e)}
-                      onMouseDown={(e) => handleNodeMouseDown(agent.id, e)}
-                      onTouchStart={(e) => handleNodeTouchStart(agent.id, e)}
-                    >
-                      {isActive ? (
-                        <div className="viz-reticle">
-                          <div className="viz-reticle-pulse" />
-                        </div>
-                      ) : null}
-                      <div
-                        style={{
-                          width: 90,
-                          height: 90,
-                          borderRadius: "50%",
-                          border: `2px solid ${ring}`,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          background: "rgba(5,5,5,0.9)",
-                          boxShadow: `0 0 30px ${ring}55`,
-                          position: "relative",
-                        }}
-                      >
-                        <div
-                          style={{
-                            width: 70,
-                            height: 70,
-                            borderRadius: "50%",
-                            border: `2px solid ${isHuman ? "#f8fafc" : "#4ade80"}`,
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            background: "rgba(0,0,0,0.6)",
-                          }}
-                        >
-                          <Icon size={24} color={isHuman ? "#f8fafc" : "#e4e4e7"} />
-                        </div>
-                        {status === "BUSY" ? (
-                          <motion.div
-                            style={{
-                              position: "absolute",
-                              inset: 6,
-                              borderRadius: "50%",
-                              border: "2px solid #ef4444",
-                              borderTopColor: "transparent",
-                              borderRightColor: "transparent",
-                            }}
-                            animate={{ rotate: 360 }}
-                            transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-                          />
-                        ) : null}
-                      </div>
-                      <div
-                        style={{
-                          position: "absolute",
-                          top: 94,
-                          left: "50%",
-                          transform: "translateX(-50%)",
-                          textAlign: "center",
-                          width: 120,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          color: "#e4e4e7",
-                        }}
-                      >
-                        {agent.role}
-                        <div style={{ fontSize: 9, color: ring, marginTop: 2 }}>{status}</div>
-                      </div>
-                    </motion.div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className={cx("viz-events", vizEventsCollapsed && "collapsed")}>
-              {!vizEventsCollapsed ? (
-                <>
-                  <div style={{ fontWeight: 700, marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span>事件流</span>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className="muted mono">{vizEvents.length}</span>
-                      <button
-                        type="button"
-                        className="viz-events-toggle"
-                        onClick={() => setVizEventsCollapsed(true)}
-                        title="收起"
-                      >
-                        <ChevronRight size={16} />
-                      </button>
-                    </div>
-                  </div>
-                  {vizEvents.length === 0 ? (
-                    <div className="muted">暂无事件</div>
-                  ) : (
-                    vizEvents
-                      .slice(-6)
-                      .reverse()
-                      .map((evt) => (
-                        <div
-                          key={evt.id}
-                          style={{
-                            marginBottom: 8,
-                            paddingBottom: 8,
-                            borderBottom: "1px solid rgba(39,39,42,0.6)",
-                          }}
-                        >
-                          <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
-                            <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: 999,
-                                background:
-                                  evt.kind === "agent"
-                                    ? "#60a5fa"
-                                    : evt.kind === "message"
-                                      ? "#fbbf24"
-                                      : evt.kind === "llm"
-                                        ? "#38bdf8"
-                                        : evt.kind === "tool"
-                                          ? "#f97316"
-                                          : "#a855f7",
-                                boxShadow: "0 0 8px rgba(0,0,0,0.5)",
-                              }}
-                            />
-                            <span>{evt.label}</span>
-                          </div>
-                          <div className="muted mono" style={{ fontSize: 11, marginTop: 4 }}>
-                            {new Date(evt.at).toLocaleTimeString()}
-                          </div>
-                        </div>
-                      ))
-                  )}
-                </>
-              ) : null}
-            </div>
-            {vizEventsCollapsed ? (
-              <button
-                type="button"
-                className="viz-events-toggle floating"
-                onClick={() => setVizEventsCollapsed(false)}
-                title="展开"
-              >
-                <ChevronLeft size={16} />
-              </button>
-            ) : null}
+          {/* Tab switcher for bottom panel: Graph | World */}
+          <div style={{
+            display: "flex", alignItems: "center", gap: 0,
+            borderBottom: "1px solid var(--border)", background: "var(--panel-2)",
+            height: 34, paddingLeft: 8, fontSize: 12,
+          }}>
+            <button type="button" onClick={() => setMidTab("graph")}
+              style={{ padding: "6px 14px", border: "none", cursor: "pointer",
+                background: midTab === "graph" ? "var(--accent-soft)" : "transparent",
+                color: midTab === "graph" ? "var(--accent)" : "var(--muted)",
+                fontWeight: midTab === "graph" ? 700 : 400, fontSize: 12, fontFamily: "inherit", borderRadius: 6 }}>
+              Agent Graph
+            </button>
+            <button type="button" onClick={() => setMidTab("world")}
+              style={{ padding: "6px 14px", border: "none", cursor: "pointer",
+                background: midTab === "world" ? "var(--accent-soft)" : "transparent",
+                color: midTab === "world" ? "var(--accent)" : "var(--muted)",
+                fontWeight: midTab === "world" ? 700 : 400, fontSize: 12, fontFamily: "inherit", borderRadius: 6 }}>
+              World
+            </button>
+            {midTab === "world" && (
+              <span style={{ marginLeft: 8, fontSize: 11, color: worldId ? "var(--green)" : "var(--muted)" }}>
+                {worldId ? "● Active" : "○ No world"}
+              </span>
+            )}
           </div>
+
+          {/* Bottom panel container: world OR graph in one grid row */}
+        <div style={{ position: "relative", minHeight: 0, display: "flex", overflow: "hidden", flex: 1 }}>
+          {midTab === "world" && worldId && session ? (
+            <WorldViewPanel worldId={worldId} workspaceId={session?.workspaceId} />
+          ) : midTab === "world" && session ? (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 16, padding: 24 }}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: "var(--ink)" }}>No World Active</div>
+              <WorldCreator
+                workspaceId={session?.workspaceId}
+                onCreated={(newWorldId: string) => { setWorldId(newWorldId); setWorldViewActive(true); }}
+              />
+            </div>
+          ) : null}
+
+          <div style={{ display: midTab === "graph" ? "flex" : "none", flex: 1, minHeight: 0, width: "100%", position: "relative" }}>
+            <AgentGraphViz
+              agents={agents}
+              statusById={agentStatusById}
+              activeAgentId={streamAgentId}
+              beams={vizBeams}
+              events={vizEvents}
+              humanId={session?.humanAgentId}
+              onAgentClick={(id: string) => { streamAgentIdRef.current = id; streamAgentIdValueRef.current = id; }}
+            />
+          </div>
+        </div>
         </div>
 
         {error ? <div className="toast">{error}</div> : null}
@@ -2109,7 +1663,7 @@ function IMPageInner() {
           {agentError ? (
             <div
               className="toast"
-              style={{ borderColor: "#713f12", background: "rgba(113,63,18,0.25)", color: "#fde68a" }}
+              style={{ borderColor: "#f59e0b", background: "rgba(245,158,11,0.12)", color: "#fbbf24" }}
             >
               {agentError}
             </div>
@@ -2173,16 +1727,6 @@ function IMPageInner() {
           </div>
         </div>
           </section>
-          <style jsx global>{`
-        @keyframes viz-dash {
-          from {
-            stroke-dashoffset: 18;
-          }
-          to {
-            stroke-dashoffset: 0;
-          }
-        }
-      `}</style>
         </>
       }
     />

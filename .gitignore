@@ -13,6 +13,20 @@ backend/tsconfig.tsbuildinfo
 backend/.agent_logs/
 backend/.agent_stream_logs/
 backend/.agent_llm_requests/
+backend/public/world-maps/
 tmp/
 .gemini/
 .mcp.json
+
+# Python 世界模拟后端
+swarm-core-python/.env
+swarm-core-python/.venv/
+swarm-core-python/**/__pycache__/
+swarm-core-python/**/*.pyc
+swarm-core-python/**/.pytest_cache/
+
+# 临时截图与测试目录
+backend/audit_*.png
+backend/test_dir/
+im-world-tab.png
+im_screenshot.png

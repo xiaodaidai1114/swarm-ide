@@ -19,7 +19,7 @@ services:
     image: redis:7-alpine
     container_name: agent-wechat-redis
     ports:
-      - "6379:6379"
+      - "16379:6379"
     volumes:
       - agent_wechat_redis:/data
 

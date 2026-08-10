@@ -1,0 +1,31 @@
+# 对比实验：资源匮乏（与 rich 对照；若 agent 在两世界行为分布相同 → 自嗨 → 测试失败）
+meta:
+  name: "荒岛（资源匮乏）"
+  grid_size: [12, 12]
+  max_ticks: 120
+  seed: 7
+
+terrain:
+  generator: uniform
+  zones:
+    - {biome: jungle, ratio: 0.70, walkable: true, ambient_temp: 24.0}
+    - {biome: coastline, ratio: 0.20, walkable: true, ambient_temp: 18.0}
+    - {biome: mountain, ratio: 0.10, walkable: false, ambient_temp: 12.0}
+
+resources:
+  - {kind: berry, total: 16, renewable: false, spawn_biomes: [jungle], per_cell_max: 3,
+     yield_per_gather: 1, nutrition: {hunger: -20, sanity: 2}}
+  - {kind: water, total: 10, renewable: true, regen_per_tick: 0.2, spawn_biomes: [coastline],
+     per_cell_max: 4, yield_per_gather: 1, nutrition: {thirst: -40}}
+
+agents:
+  - {controller: llm, background: 前特种兵, expertise: [combat, stamina], count: 1}
+  - {controller: llm, background: 外科医生, expertise: [healing, forage], count: 1}
+  - {controller: random, background: 幸存者, count: 2}
+
+systems:
+  events:
+    - {name: beast_night_raid, trigger: {type: night, probability: 0.25},
+       effects: {target: random_agent, health: -15, injuries: [bleeding]}}
+
+win_conditions: {extinction: true, individual_rescue: true, max_ticks: 120}

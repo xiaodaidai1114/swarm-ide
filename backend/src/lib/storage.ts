@@ -1170,4 +1170,70 @@ export const store = {
       sendTime: m.sendTime.toISOString(),
     }));
   },
+
+  async resetAgentHistory(input: { agentId: UUID; workspaceId?: UUID }) {
+    const db = getDb();
+    const row = await db
+      .select({ id: agents.id, role: agents.role, workspaceId: agents.workspaceId })
+      .from(agents)
+      .where(eq(agents.id, input.agentId))
+      .limit(1);
+    if (row.length === 0) throw new Error("agent not found");
+    const agent = row[0]!;
+    const workspaceId = input.workspaceId ?? agent.workspaceId;
+    const fresh = initialAgentHistory({
+      agentId: agent.id,
+      workspaceId,
+      role: agent.role,
+    });
+    await this.setAgentHistory({ agentId: agent.id, llmHistory: fresh, workspaceId });
+    return { ok: true };
+  },
+
+  async deleteAgentSubtree(input: { agentId: UUID; workspaceId: UUID }) {
+    const db = getDb();
+
+    // Gather the target's whole subtree (inclusive) by parentId. The human
+    // agent is the workspace root and must never be deleted.
+    const all = await db
+      .select({ id: agents.id, role: agents.role, parentId: agents.parentId })
+      .from(agents)
+      .where(eq(agents.workspaceId, input.workspaceId));
+    const target = all.find((a) => a.id === input.agentId);
+    if (!target) throw new Error("agent not found");
+    if (target.role === "human") throw new Error("cannot delete human agent");
+
+    const toDelete = new Set<UUID>();
+    const stack: UUID[] = [input.agentId];
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (toDelete.has(id)) continue;
+      toDelete.add(id);
+      for (const a of all) {
+        if (a.parentId && a.parentId === id && !toDelete.has(a.id)) {
+          stack.push(a.id);
+        }
+      }
+    }
+    const ids = Array.from(toDelete);
+
+    // Drop the agents and their group memberships. Keep groups and messages:
+    // the conversation record stays intact; senders that no longer exist fall
+    // back to their id prefix in the UI (IMMessageList).
+    await db.transaction(async (tx) => {
+      await tx.delete(groupMembers).where(inArray(groupMembers.userId, ids));
+      await tx.delete(agents).where(inArray(agents.id, ids));
+    });
+
+    for (const table of ["group_members", "agents"] as const) {
+      await emitDbWrite({
+        workspaceId: input.workspaceId,
+        table,
+        action: "delete",
+        recordId: input.agentId,
+      });
+    }
+
+    return { deletedAgentIds: ids };
+  },
 };
