@@ -1,63 +1,117 @@
-# Swarm-IDE: Self-Organizing Agent Swarm
+﻿# Swarm-IDE: Self-Organizing Agent Swarm
 
-## Advantages
-- Create sub‑agents dynamically
-- Message any agent directly
-- WeChat‑style chat UI: intervene at any depth anytime
-- Streaming graph that visualizes collaboration in real time
+[中文 README](./README.md)
 
-## Comparison
-~~It is worth noting that this project **independently** introduced swarm mode **before** both Kimi-Swarm and Claude Team. Claude Team in particular shows striking overlap: with careful comparison, its core ideas (dynamic delegation and human-to-any-agent communication) **align closely** with this project’s design. To some extent, this reflects the advanced perspective behind the design. Building this independently at a time when static LangGraph workflows were dominant was notably ahead of its time. The whitepaper was timestamped on-chain back then; if you want to verify this directly, see the [on-chain timestamp](https://viewblock.io/arweave/tx/BJ5GVAQBUXtv21jIEvuyqTsv9t93j7rlG47Lwcmtdu8).~~
+## Prerequisites
 
-| Item | Kimi-Swarm | Claude Agent Team | Swarm-IDE |
-| --- | --- | --- | --- |
-| Nested agents | ❌ | ❌ | ✅ |
-| Inter-agent messaging | ❌ | ✅ | ✅ |
-| Human to sub-agent messaging | ❌ | ✅ | ✅ |
-| Group chat mode | ❌ | ❌ | ✅ |
-| Visualization | ❌ | ❌ | ✅ |
-| Open source | ❌ | ❌ | ✅ |
-| Release date | 2026.1.27 | 2026.2.6 | 2026.1.2 |
+- [Bun](https://bun.sh) >= 1.0
+- [Python](https://python.org) >= 3.10 (optional, for world simulation)
+- [Docker](https://docker.com) + Docker Compose
 
-## UI Design
-- Graph shows swarm topology and live communication links
-- Tree‑structured multi‑level dialogs: talk to any agent like a chat app (even deep ones)
-- LLM history panel: shows the agent’s context; no more black box
-- Streaming tool‑call parameters in real time
+## Quick Start
 
-## Philosophy
-- Minimal primitives: only a few communication primitives are required (core is create + send)
-- Liquid topology: topology evolves during runtime; agents “hire” sub‑agents on demand
-- Flat collaboration: humans can step into any layer at any time
+### 1. Start the database
 
-## Concept
-No complex nodes/edges abstraction — just think of “many people”:
-
-Everyone can spawn children and talk to anyone.
-
-With only these two capabilities, any structure can be built.
-
-## How to Run
-```
-cd agent-wechat
+```bash
 cd backend
-
-cp .env.example .env.local
-# Fill your keys and model names in .env.local
-
 docker compose up -d
-curl -X POST http://127.0.0.1:3017/api/admin/init-db
+```
+
+This starts PostgreSQL (port 5432) and Redis (port 16379).
+
+### 2. Configure environment
+
+```bash
+cd backend
+cp .env.example .env.local
+```
+
+Edit `.env.local` with your LLM credentials:
+
+```bash
+# Pick one provider
+GLM_API_KEY=your_key
+GLM_MODEL=glm-4.7
+
+# Or use OpenRouter
+OPENROUTER_API_KEY=your_key
+OPENROUTER_MODEL=kimi/kimi-k2.5
+```
+
+### 3. Install and run
+
+```bash
+cd backend
 bun install
 bun dev
 ```
 
 Open http://localhost:3017
 
-Click init-db, then create a workspace to start.
+### 4. Initialize the database
 
-Try: "Create 3 children, ask them to message each other, then have each create 3 grandchildren."
+Required on first run:
 
-## Environment Variables
-The backend reads `backend/.env.local`:
-- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` (I use **OpenRouter Kimi 2.5**)
-- See `backend/.env.example` for all fields
+```bash
+curl -X POST http://127.0.0.1:3017/api/admin/init-db
+```
+
+### 5. Start using
+
+Create a Workspace in the UI, then chat in natural language:
+
+> Create 3 sub-agents, send messages to each, then have each create 3 grandchildren
+
+## World Simulation Engine (optional)
+
+`swarm-core-python/` provides a standalone Python simulation backend. The frontend proxies `/api/world/*` to this service (port 3018) automatically.
+
+```bash
+cd swarm-core-python
+python -m venv .venv
+
+# Windows
+.venv\Scripts\activate
+# Linux / macOS
+source .venv/bin/activate
+
+pip install -r requirements.txt
+uvicorn main:app --reload --port 3018
+```
+
+Configure `swarm-core-python/.env`:
+
+```bash
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/swarm
+OPENAI_API_KEY=your_key
+OPENAI_BASE_URL=https://api.deepseek.com/v1
+OPENAI_MODEL=deepseek-chat
+```
+
+## MCP Configuration
+
+The backend auto-loads MCP config from these locations (in priority order):
+
+1. Path specified by `MCP_CONFIG_PATH` env var
+2. Project root: `mcp.json` / `.mcp.json`
+3. `backend/mcp.json` / `backend/.mcp.json`
+
+Example:
+
+```json
+{
+  "mcpServers": {
+    "my-server": {
+      "type": "stdio",
+      "command": "python",
+      "args": ["-m", "your_mcp_server_module"],
+      "env": { "TOKEN": "xxx" },
+      "timeoutMs": 30000
+    }
+  }
+}
+```
+
+## Skill Support
+
+Place skill files in `skills/` or `backend/skills/`. The backend scans and injects them into new agents' system prompts. Set `auto-load: true` in a `SKILL.md` frontmatter to enable auto-injection.
