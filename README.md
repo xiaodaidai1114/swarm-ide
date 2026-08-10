@@ -1,26 +1,6 @@
 # Swarm-IDE: 自组织的Agent蜂群
 
 [English README](./README_EN.md)
-
-<p align="center">
-  <a href="https://star-history.com/#chmod777john/agent-wechat&Date">
-    <img src="https://api.star-history.com/svg?repos=chmod777john/agent-wechat&type=Date" alt="Star History Chart" width="520" />
-  </a>
-</p>
-
-[![Demo](assets/image.jpg)](https://www.bilibili.com/video/BV1X163BQE5c/?share_source=copy_web&vd_source=e0705640ea2f51669a392fb07684e286)
-
-## 🎬 视频【开源版 Kimi-K2.5 蜂群多 Agent】
-- Demo：
-<video src="https://github.com/user-attachments/assets/4ebd88c6-bbdb-4714-87a5-54d1fed08db8" width="100%" controls></video>
-- 详情视频： https://www.bilibili.com/video/BV1X163BQE5c/?share_source=copy_web&vd_source=e0705640ea2f51669a392fb07684e286
-
-## 加入微信群
-<img src="./assets/qrcode.png" alt="WeChat QR" width="240" />
-
-## 知乎文章
-https://zhuanlan.zhihu.com/p/2000736341479138182
-
 ## 优势
 - 任意动态创建 sub-agent
 - 可以向任意 agent 发送消息
@@ -65,8 +45,6 @@ https://zhuanlan.zhihu.com/p/2000736341479138182
 ### 方式一：一键打开 Codespaces
 
 本系统要运行在 Linux 上，如果你没有 Linux 系统的话或者装环境遇到问题的话，可以尝试使用 GitHub 提供的免费虚拟机。点击链接创建虚拟机后，就可以执行后面的指令了
-
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://github.com/codespaces/new?hide_repo_select=true&repo=chmod777john/swarm-ide)
 
 ### 方式二：本地运行
 ```
